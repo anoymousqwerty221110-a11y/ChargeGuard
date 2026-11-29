@@ -25,4 +25,4 @@ Real hardware control (Arduino + relays + current sensors) is prepared but not c
 - Progressive Web App ready (manifest included)
 ## Screenshots
 
-![ChargeGuard running](screenshot.png)
+![ChargeGuard running](Screenshot.png)
