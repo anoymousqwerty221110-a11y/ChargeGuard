@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ChargeGuard – Lab Energy Dashboard</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <style>
+    :root {
+      --bg: #0b0f14;
+      --panel: #0d1218;
+      --border: #1f2731;
+    }
+    body { background: var(--bg); color: #e5e7eb; font-family: system-ui, -apple-system, sans-serif; }
+    .panel { background: var(--panel); border: 1px solid var(--border); }
+    .btn { display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.45rem 0.85rem; border-radius: 0.5rem; font-size: 0.875rem; font-weight: 500; transition: all 0.15s; }
+    .btn-primary { background: #0ea5e9; color: white; }
+    .btn-primary:hover { background: #0284c7; }
+    .btn-ghost { background: transparent; border: 1px solid var(--border); color: #d1d5db; }
+    .btn-ghost:hover { background: #1a212a; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+    .pulse { animation: pulse 1.5s infinite; }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+    .bar { height: 6px; background: #1f2731; border-radius: 3px; overflow: hidden; position: relative; }
+    .bar > div { height: 100%; transition: width 0.4s; }
+    .sw { width: 40px; height: 22px; border-radius: 11px; background: #374151; position: relative; cursor: pointer; transition: background 0.2s; }
+    .sw.on { background: #0ea5e9; }
+    .sw::after { content: ''; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: white; transition: transform 0.2s; }
+    .sw.on::after { transform: translateX(18px); }
+    .tab { padding: 0.75rem 0; font-size: 0.875rem; color: #6b7280; border-bottom: 2px solid transparent; }
+    .tab.active { color: #e5e7eb; border-bottom-color: #0ea5e9; }
+    input, select { background: #0b0f14; border: 1px solid var(--border); border-radius: 0.4rem; padding: 0.4rem 0.6rem; color: #e5e7eb; width: 100%; }
+    input:focus, select:focus { outline: none; border-color: #0ea5e9; }
+    .lbl { font-size: 0.75rem; color: #9ca3af; }
+    #toast { position: fixed; bottom: 1.5rem; left: 50%; transform: translateX(-50%); background: #1f2937; color: white; padding: 0.6rem 1.2rem; border-radius: 0.5rem; font-size: 0.875rem; z-index: 50; transition: opacity 0.3s; }
+    #toast.hidden { opacity: 0; pointer-events: none; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- Header -->
+  <header class="border-b border-[#1f2731] bg-[#0d1218] px-4 py-3 flex items-center justify-between">
+    <div class="flex items-center gap-3">
+      <div class="w-8 h-8 rounded-lg bg-sky-600 flex items-center justify-center">
+        <i data-lucide="zap" class="w-5 h-5 text-white"></i>
+      </div>
+      <div>
+        <div class="font-semibold">ChargeGuard</div>
+        <div class="text-[11px] text-gray-500">Lab energy-saving dashboard</div>
+      </div>
+    </div>
+    <div class="flex items-center gap-3 text-sm">
+      <div id="guardBadge" class="hidden sm:flex items-center gap-2 rounded-full border border-[#1f2731] px-3 py-1 text-xs"></div>
+      <div class="flex items-center gap-2 text-xs text-gray-400">
+        <span class="dot bg-gray-500" id="connDot"></span>
+        <span id="connText">Disconnected</span>
+      </div>
+    </div>
+  </header>
+
+  <div class="flex flex-1 overflow-hidden">
+    <!-- Sidebar -->
+    <aside class="w-72 border-r border-[#1f2731] bg-[#0d1218] p-4 flex flex-col gap-4 overflow-y-auto hidden md:flex">
+      <div>
+        <label class="lbl">Interface</label>
+        <select id="ifaceSel" class="mt-1">
+          <option value="demo">Simulated bench (recommended)</option>
+          <option value="serial">USB / Serial (advanced)</option>
+        </select>
+      </div>
+
+      <div id="baudWrap" class="hidden">
+        <label class="lbl">Baud rate</label>
+        <select id="baudSel" class="mt-1">
+          <option>115200</option>
+          <option>9600</option>
+        </select>
+      </div>
+
+      <button id="connectBtn" class="btn btn-primary w-full justify-center">
+        <i data-lucide="plug"></i><span>Connect controller</span>
+      </button>
+
+      <div class="text-xs text-gray-500 space-y-1">
+        <div class="flex justify-between"><span>Status</span><span id="devStatus">—</span></div>
+        <div class="flex justify-between"><span>Port</span><span id="devPort">—</span></div>
+        <div class="flex justify-between"><span>Last telemetry</span><span id="devTel">—</span></div>
+        <div class="flex justify-between"><span>Commands sent</span><span id="devSent">0</span></div>
+      </div>
+
+      <hr class="border-[#1f2731]">
+
+      <!-- Policy -->
+      <div>
+        <div class="flex items-center justify-between mb-2">
+          <span class="text-sm font-medium">Auto shut-off</span>
+          <button id="policyToggle" class="sw"></button>
+        </div>
+        <div id="policyBody" class="space-y-3 text-sm">
+          <div>
+            <label class="lbl">Charge threshold (%)</label>
+            <input id="pThreshold" type="number" min="50" max="100" value="100" class="mt-1">
+          </div>
+          <div>
+            <label class="lbl">Delay before cut (seconds)</label>
+            <input id="pDelay" type="number" min="0" max="600" value="5" class="mt-1">
+          </div>
+          <div class="flex items-center justify-between">
+            <span class="text-xs text-gray-400">Use current taper</span>
+            <button id="pTaper" class="sw"></button>
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="lbl">Taper watts</label>
+              <input id="pTaperW" type="number" value="15" class="mt-1">
+            </div>
+            <div>
+              <label class="lbl">Taper seconds</label>
+              <input id="pTaperS" type="number" value="30" class="mt-1">
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <button id="addChip" class="btn btn-ghost w-full justify-center mt-auto">
+        <i data-lucide="plus"></i> Add node
+      </button>
+    </aside>
+
+    <!-- Main content -->
+    <main class="flex-1 flex flex-col overflow-hidden">
+      <div class="flex-1 overflow-y-auto p-5 space-y-5">
+        <!-- Stats -->
+        <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div class="panel rounded-xl p-4">
+            <div class="flex items-center gap-2 text-xs text-gray-500"><i data-lucide="battery-charging"></i>Charging now</div>
+            <div class="mt-2 text-2xl font-semibold" id="sCharging">0</div>
+          </div>
+          <div class="panel rounded-xl p-4">
+            <div class="flex items-center gap-2 text-xs text-gray-500"><i data-lucide="zap"></i>Live power draw</div>
+            <div class="mt-2 text-2xl font-semibold"><span id="sDraw">0</span><span class="ml-1 text-sm font-normal text-gray-500">W</span></div>
+          </div>
+          <div class="panel rounded-xl p-4">
+            <div class="flex items-center gap-2 text-xs text-gray-500"><i data-lucide="shield-check"></i>Auto shut-offs</div>
+            <div class="mt-2 text-2xl font-semibold" id="sCuts">0</div>
+          </div>
+          <div class="panel rounded-xl p-4">
+            <div class="flex items-center gap-2 text-xs text-gray-500"><i data-lucide="leaf"></i>Energy saved</div>
+            <div class="mt-2 text-2xl font-semibold"><span id="sSaved">0</span><span class="ml-1 text-sm font-normal text-gray-500" id="sSavedUnit">Wh</span></div>
+          </div>
+        </div>
+
+        <!-- Live power chart -->
+        <div class="panel rounded-xl p-4">
+          <div class="flex items-center justify-between mb-3">
+            <div class="flex items-center gap-2 text-xs text-gray-500">
+              <i data-lucide="activity"></i>Main power rail (live)
+            </div>
+            <div class="text-xs font-mono text-gray-400"><span id="chartWatts">—</span> W</div>
+          </div>
+          <canvas id="powerChart" height="110" class="w-full rounded" style="background:#0b0f14"></canvas>
+        </div>
+
+        <!-- Nodes grid -->
+        <div id="grid" class="grid gap-3 sm:grid-cols-2 2xl:grid-cols-3"></div>
+        <div id="empty" class="hidden flex-col items-center justify-center py-16 text-center">
+          <p class="font-medium">No nodes configured</p>
+          <p class="mt-1 text-sm text-gray-500">Add a node for each channel.</p>
+        </div>
+      </div>
+
+      <!-- Bottom panel -->
+      <div class="border-t border-[#1f2731] bg-[#0d1218]">
+        <div class="flex items-center justify-between px-5">
+          <div class="flex gap-5">
+            <button class="tab active" data-tab="history">Shut-off history</button>
+            <button class="tab" data-tab="console">Console</button>
+          </div>
+          <div class="flex items-center gap-3">
+            <button id="exportBtn" class="text-xs text-gray-500 hover:text-gray-300">Export CSV</button>
+            <button id="clearBtn" class="text-xs text-gray-500 hover:text-gray-300">Clear</button>
+          </div>
+        </div>
+        <div id="panelBody">
+          <div id="historyPane" class="h-44 overflow-y-auto px-5 pb-3"></div>
+          <div id="consolePane" class="hidden">
+            <div id="log" class="h-32 overflow-y-auto px-5 pb-2 font-mono text-xs leading-relaxed"></div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="hidden"></div>
+
+  <!-- Modal -->
+  <div id="modal" class="fixed inset-0 bg-black/60 hidden items-center justify-center z-50 p-4">
+    <div class="panel rounded-xl w-full max-w-md p-5">
+      <div class="flex items-center justify-between mb-4">
+        <h2 id="modalTitle" class="font-semibold">Add node</h2>
+        <button id="modalClose" class="text-gray-400 hover:text-white"><i data-lucide="x"></i></button>
+      </div>
+      <form id="chipForm" class="space-y-3">
+        <div>
+          <label class="lbl">Node name</label>
+          <input id="fName" required maxlength="50" class="mt-1" placeholder="PCIe Dev Board / GPU Node A1">
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="lbl">Channel</label>
+            <input id="fCh" type="number" min="1" max="32" class="mt-1">
+          </div>
+          <div>
+            <label class="lbl">Standby (W)</label>
+            <input id="fStandby" type="number" min="1" class="mt-1" value="142">
+          </div>
+        </div>
+        <div>
+          <label class="lbl">Custom threshold % (leave empty = use policy)</label>
+          <input id="fThreshold" type="number" min="50" max="100" class="mt-1" placeholder="Policy">
+        </div>
+        <label class="flex items-center gap-2 text-sm">
+          <input id="fAuto" type="checkbox" checked class="w-4 h-4"> Auto shut-off enabled
+        </label>
+        <div class="flex gap-2 pt-2">
+          <button type="submit" class="btn btn-primary flex-1 justify-center">Save</button>
+          <button type="button" id="deleteChip" class="btn btn-ghost text-red-400">Delete</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+  <script>
+    // Initialize Lucide icons
+    lucide.createIcons();
+  </script>
+</body>
+</html>
