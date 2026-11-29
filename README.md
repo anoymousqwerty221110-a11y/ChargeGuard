@@ -23,3 +23,6 @@ Real hardware control (Arduino + relays + current sensors) is prepared but not c
 - Pure HTML + JavaScript
 - localStorage for persistence
 - Progressive Web App ready (manifest included)
+## Screenshots
+
+![ChargeGuard running](screenshot1.png)
