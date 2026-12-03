@@ -622,3 +622,4 @@ load();
 setConn(null);
 log('ChargeGuard ready. Click “Connect controller” to start the simulated bench.');
 renderAll();
+const decision = makeDecision(telemetry, policy, memory);
