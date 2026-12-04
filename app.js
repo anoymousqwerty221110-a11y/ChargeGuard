@@ -164,39 +164,105 @@ function simTick() {
 /* ================= Auto shut-off ================= */
 const thr = (c) => c.threshold ?? state.policy.threshold;
 
-function isFull(c, now) {
-  if (c.pct != null) return c.pct >= thr(c);
-  if (!state.policy.taper) return false;
-  if (c.watts < state.policy.taperW) {
-    if (!c.lowSince) c.lowSince = now;
-  } else {
-    c.lowSince = 0;
+function makeDecision(telemetry, policy, memory = {}) {
+  const now = Date.now();
+  const base = {
+    deviceId: telemetry.deviceId,
+    confidence: 1,
+    timestamp: now,
+    aiRecommendationId: null,
+    remainingMs: 0,
+    _memory: memory
+  };
+  if (policy.doNotCut === true) {
+    memory.since = null;
+    return { ...base, action: "KEEP", reason: "Auto shut-off is off for this device", source: "safety" };
   }
-  return !!c.lowSince && (now - c.lowSince) >= state.policy.taperS * 1000;
+  if (!telemetry.isPowered) {
+    memory.since = null;
+    return { ...base, action: "KEEP", reason: "Device is already off", source: "policy" };
+  }
+  const useCharge = telemetry.stateOfCharge != null && policy.chargeThreshold != null;
+  const triggered = useCharge
+    ? telemetry.stateOfCharge >= policy.chargeThreshold
+    : telemetry.powerW < policy.thresholdW;
+  if (!triggered) {
+    memory.since = null;
+    return {
+      ...base,
+      action: "KEEP",
+      reason: useCharge ? `Charge ${telemetry.stateOfCharge}% is under ${policy.chargeThreshold}%` : "Power is above the cut-off",
+      source: "policy"
+    };
+  }
+  if (!memory.since) memory.since = now;
+  const delayMs = (Number(policy.delaySec) || 5) * 1000;
+  const waited = now - memory.since;
+  if (waited >= delayMs) {
+    const reason = useCharge
+      ? `Reached ${telemetry.stateOfCharge}% (cut-off ${policy.chargeThreshold}%)`
+      : `Power below ${policy.thresholdW}W for ${Number(policy.delaySec) || 5}s`;
+    return { ...base, action: "CUT", reason, source: "policy" };
+  }
+  const remainingMs = delayMs - waited;
+  return { ...base, action: "WAIT", reason: `Cutting in ${Math.ceil(remainingMs / 1000)}s`, source: "policy", remainingMs };
 }
+window.makeDecision = makeDecision;
+
+function advise(telemetry) {
+  const charge = telemetry.stateOfCharge;
+  const idle = charge != null && charge >= 95;
+  return {
+    recommendationId: "advice-" + telemetry.deviceId,
+    suggestion: idle ? "IDLE" : "ACTIVE",
+    confidence: idle ? 0.9 : 0.7,
+    explanation: idle ? "Charge is high enough to call the device finished" : "Device is still working",
+    suggestedAction: idle ? "CUT" : "KEEP",
+    modelVersion: "rule-advisor-v0"
+  };
+}
+window.advise = advise;
 
 async function evaluate() {
   const now = Date.now();
   for (const c of state.chips) {
     if (!c.on) continue;
-    const full = isFull(c, now);
+    const useCharge = c.pct != null;
+    const telemetry = {
+      deviceId: c.id,
+      powerW: c.watts,
+      isPowered: true,
+      stateOfCharge: useCharge ? c.pct : null,
+      timestamp: now,
+      lastChangeAt: now,
+      temperatureC: null,
+      meta: { deviceType: c.name, ratedStandbyW: c.standbyW }
+    };
+    const decision = makeDecision(
+      telemetry,
+      {
+        thresholdW: state.policy.taperW,
+        chargeThreshold: useCharge ? thr(c) : null,
+        delaySec: state.policy.delay,
+        doNotCut: !state.policy.enabled || !c.auto
+      },
+      c._engineMem || (c._engineMem = {})
+    );
+    const advice = advise(telemetry);
+    decision.adviceNote = `AI ${advice.suggestion} (${advice.confidence}) suggested ${advice.suggestedAction}`;
 
-    if (!state.policy.enabled || !c.auto || !full) {
-      if (!full) c.cutAt = 0;
-      continue;
-    }
-
-    if (!c.cutAt) {
-      c.cutAt = now + state.policy.delay * 1000;
-      log(`${c.name} reached threshold — cutting in ${state.policy.delay}s`, 'warn');
-    }
-
-    if (now >= c.cutAt) {
-      const reason = c.pct != null ? `Reached ${c.pct}%` : `Draw below taper for ${state.policy.taperS}s`;
+    if (decision.action === "WAIT") {
+      if (!c.cutAt) log(`${c.name} — ${decision.reason}. ${decision.adviceNote}`, "warn");
+      c.cutAt = now + decision.remainingMs;
+    } else if (decision.action === "CUT") {
+      const watts = c.watts;
       c.on = false;
       c.cutAt = 0;
       c.watts = 0;
-      recordCut(c, reason, c.pct, c.watts);
+      c._engineMem = {};
+      recordCut(c, `${decision.reason}. ${decision.adviceNote}`, c.pct, watts);
+    } else {
+      c.cutAt = 0;
     }
   }
   render();
@@ -622,4 +688,3 @@ load();
 setConn(null);
 log('ChargeGuard ready. Click “Connect controller” to start the simulated bench.');
 renderAll();
-const decision = makeDecision(telemetry, policy, memory);
