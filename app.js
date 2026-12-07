@@ -493,11 +493,71 @@ function renderAll() {
   render();
   renderHistory();
 }
+const LOCK_FLAG = "chargeguard_locked";
+const LOCK_PIN = "chargeguard_pin_hash";
 
+function hashPin(pin) {
+  let h = 0;
+  for (let i = 0; i < pin.length; i++) h = (h * 31 + pin.charCodeAt(i)) >>> 0;
+  return String(h);
+}
+
+function renderLock() {
+  const b = $("lockBtn");
+  if (!b) return;
+  b.textContent = state.locked ? "Unlock" : "Lock";
+}
+
+function initLock() {
+  state.locked = localStorage.getItem(LOCK_FLAG) === "1";
+  state.pinHash = localStorage.getItem(LOCK_PIN) || "";
+  renderLock();
+}
+
+function controlsLocked() {
+  if (!state.locked) return false;
+  toast("Controls are locked");
+  return true;
+}
+
+$("lockBtn").onclick = () => {
+  if (!state.locked) {
+    if (!state.pinHash) {
+      const pin = prompt("Choose a PIN. At least 4 characters.");
+      if (!pin || pin.trim().length < 4) return;
+      const again = prompt("Type the same PIN again.");
+      if (again !== pin) {
+        toast("PIN did not match");
+        return;
+      }
+      state.pinHash = hashPin(pin.trim());
+      localStorage.setItem(LOCK_PIN, state.pinHash);
+    }
+    state.locked = true;
+    localStorage.setItem(LOCK_FLAG, "1");
+    log("Controls locked");
+    renderLock();
+    return;
+  }
+  const pin = prompt("PIN to unlock");
+  if (!pin || hashPin(pin.trim()) !== state.pinHash) {
+    toast("Wrong PIN");
+    return;
+  }
+  state.locked = false;
+  localStorage.setItem(LOCK_FLAG, "0");
+  log("Controls unlocked");
+  renderLock();
+};
 /* ================= Events ================= */
 $('connectBtn').onclick = connect;
 
 $('grid').addEventListener('click', (e) => {
+  if (state.locked && (e.target.closest('[data-toggle]') || e.target.closest('[data-cancel]') || e.target.closest('[data-edit]'))) {
+    toast('Controls are locked');
+    return;
+  }
+
   const toggle = e.target.closest('[data-toggle]');
   if (toggle) {
     const c = state.chips.find(x => x.id === toggle.dataset.toggle);
@@ -539,6 +599,98 @@ $('grid').addEventListener('click', (e) => {
 
 /* Policy controls */
 $('policyToggle').onclick = () => {
+  if (controlsLocked()) return;
+  state.policy.enabled = !state.policy.enabled;
+  log(`Auto shut-off ${state.policy.enabled ? 'armed' : 'paused'}`);
+  save();
+  renderAll();
+};
+$('pTaper').onclick = () => {
+  if (controlsLocked()) return;
+  state.policy.taper = !state.policy.taper;
+  save();
+  renderPolicy();
+};
+
+['pThreshold', 'pDelay', 'pTaperW', 'pTaperS'].forEach(id => {
+  $(id).onchange = () => {
+    if (controlsLocked()) return;
+    const map = { pThreshold: 'threshold', pDelay: 'delay', pTaperW: 'taperW', pTaperS: 'taperS' };
+    const key = map[id];
+    let val = Number($(id).value);
+    if (!Number.isFinite(val)) return;
+    if (key === 'threshold') val = Math.min(100, Math.max(50, val));
+    if (key === 'delay') val = Math.min(600, Math.max(0, val));
+    state.policy[key] = val;
+    save();
+    renderAll();
+  };
+});
+
+/* Modal */
+function openModal(id) {
+  if (state.locked) {
+    toast('Controls are locked');
+    return;
+  }
+  state.editingId = id || null;
+  const c = state.chips.find(x => x.id === id);
+  $('modalTitle').textContent = c ? 'Configure node' : 'Add node';
+  $('fName').value = c?.name || '';
+  $('fCh').value = c?.ch ?? (Math.max(0, ...state.chips.map(x => x.ch)) + 1);
+  $('fThreshold').value = c?.threshold ?? '';
+  $('fStandby').value = c?.standbyW ?? 142;
+  $('fAuto').checked = c?.auto ?? true;
+  $('modal').classList.replace('hidden', 'flex');
+  $('fName').focus();
+}
+
+function closeModal() {
+  $('modal').classList.replace('flex', 'hidden');
+  state.editingId = null;
+}
+
+$('modalClose').onclick = closeModal;
+$('modal').onclick = (e) => { if (e.target === $('modal')) closeModal(); };
+
+$('chipForm').onsubmit = (e) => {
+  e.preventDefault();
+  if (controlsLocked()) return;
+  const tv = $('fThreshold').value.trim();
+  const data = {
+    name: $('fName').value.trim() || 'PCIe Dev Board / GPU Node',
+    ch: Math.max(1, Math.min(32, Number($('fCh').value) || 1)),
+    threshold: tv === '' ? null : Math.min(100, Math.max(50, Number(tv))),
+    standbyW: Math.max(1, Number($('fStandby').value) || 142),
+    auto: $('fAuto').checked,
+  };
+
+  if (state.editingId) {
+    const c = state.chips.find(x => x.id === state.editingId);
+    if (c) Object.assign(c, data);
+  } else {
+    state.chips.push(runtime({ id: uid(), ...data }));
+  }
+  save();
+  closeModal();
+  renderAll();
+};
+
+$('deleteChip').onclick = () => {
+  if (controlsLocked()) return;
+  if (!state.editingId || !confirm('Remove this node?')) return;
+  state.chips = state.chips.filter(c => c.id !== state.editingId);
+  save();
+  closeModal();
+  renderAll();
+};
+
+$('addChip').onclick = () => {
+  if (controlsLocked()) return;
+  openModal();
+};
+/* Policy controls */
+$('policyToggle').onclick = () => {   if (controlsLocked()) return;
   state.policy.enabled = !state.policy.enabled;
   log(`Auto shut-off ${state.policy.enabled ? 'armed' : 'paused'}`);
   save();
@@ -628,7 +780,7 @@ document.querySelectorAll('.tab').forEach(btn => {
   };
 });
 
-$('clearBtn').onclick = () => {
+$('clearBtn').onclick = () => {   if (controlsLocked()) return;
   if (state.tab === 'history') {
     if (!state.history.length || !confirm('Clear shut-off history?')) return;
     state.history = [];
@@ -685,6 +837,7 @@ setInterval(() => {
 
 /* Init */
 load();
+initLock();
 setConn(null);
 log('ChargeGuard ready. Click “Connect controller” to start the simulated bench.');
 renderAll();
