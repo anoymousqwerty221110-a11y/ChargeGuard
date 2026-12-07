@@ -26,3 +26,4 @@ Real hardware control (Arduino + relays + current sensors) is prepared but not c
 ## Screenshots
 
 ![ChargeGuard running](Screenshot.png)
+![new security feature](Screenshot 2026-12-08 010200.png)
